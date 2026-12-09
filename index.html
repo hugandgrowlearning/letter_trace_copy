@@ -273,7 +273,7 @@ function tracingSound(){if(!soundOn)return;initTraceAudio();if(!traceAudio||!tra
 function silenceTrace(){if(traceGain&&traceAudio){traceGain.gain.cancelScheduledValues(traceAudio.currentTime);traceGain.gain.setTargetAtTime(0,traceAudio.currentTime,.015)}}
 function status(t){$('status').textContent=t}
 function draw(){let guides=$('guides'),letter=$('letter'),dots=$('dots');guides.replaceChildren();letter.replaceChildren();dots.replaceChildren();for(let [i,y] of [box.y,box.y+box.h/2,box.y+box.h].entries()){el('line',{x1:42,y1:y,x2:600,y2:y,class:'guide'},guides);let cue=el('text',{x:20,y:y+box.h/4,'font-size':24,'text-anchor':'middle','dominant-baseline':'central','pointer-events':'none'},guides);cue.textContent=['☁️','🌱','🟫'][i];}samples=strokesFor().map((s,i)=>sample(s,curvedFor(i)));strokesFor().forEach((s,i)=>el('path',{d:pathPoints(s,curvedFor(i)),class:'letter',id:'path'+i},letter));updateDot()}
-function updateDot(){let dots=$('dots');dots.replaceChildren();if(stroke>=samples.length)return;let p=samples[stroke][0];el('circle',{cx:p[0],cy:p[1],r:13,class:'start-dot'},dots);let t=el('text',{x:p[0],y:p[1]+.5,class:'start-num'},dots);t.textContent=stroke+1}
+function updateDot(){let dots=$('dots');dots.replaceChildren();if(stroke>=samples.length)return;let p=samples[stroke][0];el('circle',{cx:p[0],cy:p[1],r:16,class:'start-dot'},dots);let t=el('text',{x:p[0],y:p[1]+.5,class:'start-num'},dots);t.textContent=stroke+1}
 // All tracing rewards are original vector drawings (SVG), never system emojis.
 // Each word is a familiar object beginning with the letter's common initial sound.
 const PICTURE_WORDS={A:'Apple',B:'Bear',C:'Cupcake',D:'Dog',E:'Elephant',F:'Fish',G:'Grapes',H:'House',I:'Igloo',J:'Jellyfish',K:'Kite',L:'Lion',M:'Moon',N:'Nest',O:'Octopus',P:'Penguin',Q:'Queen',R:'Rainbow',S:'Sun',T:'Turtle',U:'Umbrella',V:'Violin',W:'Whale',X:'Xylophone',Y:'Yo-yo',Z:'Zebra'};
@@ -345,15 +345,27 @@ function showHome(){showChooser();document.querySelector('.app').classList.remov
 function chooseMode(m){document.querySelector('.app').classList.remove('mode-upper','mode-lower');document.querySelector('.app').classList.add(m==='upper'?'mode-upper':'mode-lower');mode=m;current=m==='upper'?'A':'a';renderAlphabet();showChooser()}
 function renderAlphabet(){let grid=$('alphabet');grid.replaceChildren();for(let c of Object.keys(L)){let name=mode==='upper'?c:c.toLowerCase(),b=document.createElement('button');if(mode==='lower'&&name==='a'){b.innerHTML='<svg viewBox="0 0 100 120" aria-hidden="true" focusable="false" class="handwritten-a"><circle cx="45" cy="75" r="29" fill="none" stroke="currentColor" stroke-width="5"/><path d="M74 46 V104" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg>'}else{b.textContent=name}b.setAttribute('aria-label','Trace '+(mode==='upper'?'uppercase ':'lowercase ')+name);b.onclick=()=>select(name);grid.appendChild(b)}}
 function nearest(a,p,lo,hi){let best=-1,dist=1e9;for(let i=lo;i<=hi;i++){let d=Math.hypot(a[i][0]-p[0],a[i][1]-p[1]);if(d<dist){dist=d;best=i}}return {index:best,dist}}
-function point(evt){let r=svg.getBoundingClientRect(),scale=Math.min(r.width/600,r.height/400),ox=(r.width-600*scale)/2,oy=(r.height-400*scale)/2;return [(evt.clientX-r.left-ox)/scale,(evt.clientY-r.top-oy)/scale]}
-function start(evt){if(finished||demoing)return;let p=point(evt),a=samples[stroke];if(!a)return;if(Math.hypot(p[0]-a[0][0],p[1]-a[0][1])>24){status('Start at the pink dot!');return}
+// Forgiving tracing: screen-aware hit areas and correct SVG coordinates in both modes.
+function point(evt){let pt=svg.createSVGPoint();pt.x=evt.clientX;pt.y=evt.clientY;let q=pt.matrixTransform(svg.getScreenCTM().inverse());return [q.x,q.y]}
+function traceTolerance(evt,starting=false){let m=svg.getScreenCTM(),scale=Math.hypot(m.a,m.b)||1;let pixels=evt.pointerType==='mouse'?16:23;return Math.max(starting?48:40,Math.min(65,pixels/scale))}
+let tracePointer=null;
+function start(evt){if(finished||demoing||active)return;let p=point(evt),a=samples[stroke];if(!a)return;if(Math.hypot(p[0]-a[0][0],p[1]-a[0][1])>traceTolerance(evt,true)){status('Start at the pink dot!');return}
  // The dot of lowercase i and j is a tap-only stroke: no dragging required.
  if(mode==='lower'&&(current==='i'||current==='j')&&stroke===1){
   lastHeart=-1;markTo(a.length-1);completeStroke();return;
  }
- active=true;progress=0;lastHeart=-1;svg.setPointerCapture(evt.pointerId);markTo(0);status('Great! Follow the line from start to finish.')}
-function move(evt){if(!active)return;let p=point(evt),a=samples[stroke],n=nearest(a,p,progress,Math.min(a.length-1,progress+18));if(n.dist>24){status('Stay close to the letter!');return}if(n.index>progress){progress=n.index;markTo(progress);tracingSound()}if(progress>=a.length-3)completeStroke()}
-function stop(){silenceTrace();if(!active)return;active=false;if(!finished)status('Touch the pink dot to continue in the same direction.');if(progress>0&&!finished){ // Resume from last reached point, keeping completed hearts.
+ active=true;tracePointer=evt.pointerId;progress=0;lastHeart=-1;svg.setPointerCapture(evt.pointerId);markTo(0);status('Great! Follow the line from start to finish.')}
+function move(evt){if(!active||evt.pointerId!==tracePointer)return;
+ let events=typeof evt.getCoalescedEvents==='function'?evt.getCoalescedEvents():[];
+ for(let e of [...events,evt]){if(!active)break;let p=point(e),a=samples[stroke],tol=traceTolerance(evt);
+ // Allow faster finger movements without jumping across an entire curved stroke.
+ let hi=progress,travel=0;while(hi<a.length-1&&travel<85){travel+=Math.hypot(a[hi+1][0]-a[hi][0],a[hi+1][1]-a[hi][1]);hi++}
+ let n=nearest(a,p,progress,hi);if(n.dist>tol)continue;
+ if(n.index>progress){progress=n.index;markTo(progress);tracingSound()}
+ let remaining=0;for(let i=progress;i<a.length-1&&remaining<=18;i++)remaining+=Math.hypot(a[i+1][0]-a[i][0],a[i+1][1]-a[i][1]);
+ if(progress>=a.length-3||(remaining<=18&&Math.hypot(p[0]-a.at(-1)[0],p[1]-a.at(-1)[1])<=tol))completeStroke();
+ }}
+function stop(evt){if(evt&&evt.pointerId!==tracePointer)return;if(evt&&evt.type==='pointerup')move(evt);silenceTrace();if(!active)return;active=false;if(!finished)status('Touch the pink dot to continue in the same direction.');if(progress>0&&!finished){ // Resume from last reached point, keeping completed hearts.
  let a=samples[stroke];a.splice(0,progress);progress=0;lastHeart=-1;updateDot();}}
 function completeStroke(){silenceTrace();active=false;markTo(samples[stroke].length-1);stroke++;progress=0;lastHeart=-1;if(stroke>=samples.length){finished=true;$('dots').replaceChildren();status('');celebrate();fireworkSound()}else{updateDot();status(mode==='lower'&&(current==='i'||current==='j')&&stroke===1?'Tap the pink dot to finish!':'Wonderful! Start at dot '+(stroke+1)+'.');chime()}}
 // Fireworks are drawn as original animated particles, without emojis or text.
@@ -395,7 +407,7 @@ function fireworkSound(){
 }
 const sleep=t=>new Promise(r=>setTimeout(r,t));async function demo(){if(demoing)return;reset();demoing=true;let ticket=++seq;status('Watch the stroke order!');for(let s=0;s<samples.length;s++){if(ticket!==seq)return;stroke=s;updateDot();lastHeart=-1;for(let i=0;i<samples[s].length;i+=3){if(ticket!==seq)return;markTo(i);await sleep(18)}markTo(samples[s].length-1);await sleep(250)}if(ticket!==seq)return;demoing=false;stroke=0;await sleep(450);if(ticket===seq)reset()}
 renderAlphabet();showHome();$('upperChoice').onclick=()=>chooseMode('upper');$('lowerChoice').onclick=()=>chooseMode('lower');$('homeChoice').onclick=showHome;$('backLetters').onclick=showChooser;
-$('reset').onclick=reset;$('demo').onclick=demo;$('sound').onclick=()=>{soundOn=!soundOn;if(!soundOn){silenceTrace();recordedA.pause();if('speechSynthesis' in window)window.speechSynthesis.cancel()}$('sound').textContent=soundOn?'🔊':'🔇'};$('next').onclick=()=>select(String.fromCharCode((mode==='upper'?65:97)+(current.toUpperCase().charCodeAt(0)-64)%26));svg.addEventListener('pointerdown',start);svg.addEventListener('pointermove',move);svg.addEventListener('pointerup',stop);svg.addEventListener('pointercancel',stop);
+$('reset').onclick=reset;$('demo').onclick=demo;$('sound').onclick=()=>{soundOn=!soundOn;if(!soundOn){silenceTrace();recordedA.pause();if('speechSynthesis' in window)window.speechSynthesis.cancel()}$('sound').textContent=soundOn?'🔊':'🔇'};$('next').onclick=()=>select(String.fromCharCode((mode==='upper'?65:97)+(current.toUpperCase().charCodeAt(0)-64)%26));svg.addEventListener('pointerdown',start);svg.addEventListener('pointermove',move);svg.addEventListener('pointerup',stop);svg.addEventListener('pointercancel',stop);svg.addEventListener('lostpointercapture',stop);
 </script><script>
 (function(){
   'use strict';
